@@ -36,6 +36,9 @@ const moveListEl = document.getElementById("moveList");
 const btnReset = document.getElementById("btnReset");
 const btnExportCsv = document.getElementById("btnExportCsv");
 
+const evalWhiteEl = document.getElementById("evalWhite");
+const evalLabelEl = document.getElementById("evalLabel");
+
 const btnPlayerMatteo = document.getElementById("btnPlayerMatteo");
 const btnPlayerLorenzo = document.getElementById("btnPlayerLorenzo");
 const btnColorWhite = document.getElementById("btnColorWhite");
@@ -55,8 +58,120 @@ let gameStartTime = null;
 let lastMoveTimestamp = null;
 let timerInterval = null;
 let recordedMoves = [];
-let currentGameSaved = false; // evita di salvare 2 volte la stessa partita finita
+let currentGameSaved = false;
 
+// ==========================================
+// MOTORE STOCKFISH (Web Worker locale)
+// ==========================================
+let stockfishWorker = null;
+let evalQueue = Promise.resolve();
+
+function initStockfish() {
+  try {
+    const workerCode = `importScripts('https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js');`;
+    const blob = new Blob([workerCode], { type: "application/javascript" });
+    stockfishWorker = new Worker(URL.createObjectURL(blob));
+    stockfishWorker.postMessage("uci");
+  } catch (err) {
+    console.warn("Stockfish non inizializzato:", err);
+  }
+}
+
+initStockfish();
+
+// Valuta una posizione FEN e restituisce il punteggio sempre dal punto di vista del BIANCO
+function evaluateFenWithStockfish(fen, depth = 11) {
+  return new Promise((resolve) => {
+    if (!stockfishWorker) {
+      resolve({ cp: 0, mate: null, label: "0.0", raw: "0" });
+      return;
+    }
+
+    const turn = fen.split(" ")[1]; // 'w' o 'b'
+    let latestScore = { cp: 0, mate: null };
+
+    const handleMessage = (e) => {
+      const line = typeof e.data === "string" ? e.data : "";
+
+      if (line.includes("score cp ")) {
+        const match = line.match(/score cp (-?\d+)/);
+        if (match) {
+          let val = parseInt(match[1], 10);
+          if (turn === "b") val = -val; // normalizza sempre a favore del Bianco
+          latestScore = { cp: val, mate: null };
+        }
+      } else if (line.includes("score mate ")) {
+        const match = line.match(/score mate (-?\d+)/);
+        if (match) {
+          let val = parseInt(match[1], 10);
+          if (turn === "b") val = -val;
+          latestScore = { cp: val > 0 ? 10000 : -10000, mate: val };
+        }
+      }
+
+      if (line.startsWith("bestmove")) {
+        stockfishWorker.removeEventListener("message", handleMessage);
+
+        let label = "0.0";
+        let raw = String(latestScore.cp);
+
+        if (latestScore.mate !== null) {
+          label = latestScore.mate > 0 ? `M${latestScore.mate}` : `-M${Math.abs(latestScore.mate)}`;
+          raw = label;
+        } else {
+          const pawns = latestScore.cp / 100;
+          label = pawns > 0 ? `+${pawns.toFixed(1)}` : pawns.toFixed(1);
+        }
+
+        resolve({ ...latestScore, label, raw });
+      }
+    };
+
+    stockfishWorker.addEventListener("message", handleMessage);
+    stockfishWorker.postMessage(`position fen ${fen}`);
+    stockfishWorker.postMessage(`go depth ${depth}`);
+  });
+}
+
+function updateEvalBar(evalObj) {
+  if (!evalObj) return;
+
+  let pct = 50;
+  if (evalObj.mate !== null) {
+    pct = evalObj.mate > 0 ? 100 : 0;
+  } else {
+    // Mappa -600..+600 cp in modo fluido sulla barra (0..100%)
+    const clamped = Math.max(-600, Math.min(600, evalObj.cp));
+    pct = 50 + (clamped / 600) * 45;
+  }
+
+  evalWhiteEl.style.height = `${pct}%`;
+  evalLabelEl.textContent = evalObj.label;
+
+  if (evalObj.cp >= 0) {
+    evalLabelEl.classList.add("is-white-adv");
+    evalLabelEl.classList.remove("is-black-adv");
+  } else {
+    evalLabelEl.classList.add("is-black-adv");
+    evalLabelEl.classList.remove("is-white-adv");
+  }
+}
+
+function classifyMoveQuality(prevEvalCp, currEvalCp, moverColor) {
+  // Quanto ha perso il giocatore che ha appena mosso?
+  const loss = moverColor === "bianco"
+    ? (prevEvalCp - currEvalCp)
+    : (currEvalCp - prevEvalCp);
+
+  if (loss <= 20) return "migliore";
+  if (loss <= 80) return "buona";
+  if (loss <= 180) return "media";
+  return "sbagliata";
+}
+
+// ==========================================
+// UTILITY & INTERFACCIA
+// ==========================================
 function countRemainingPieces() {
   const board = game.board();
   let count = 0;
@@ -173,7 +288,6 @@ async function saveStateToFirebase() {
   });
 }
 
-// Salva la partita nello storico SOLO quando è realmente finita
 async function archiveFinishedGame() {
   if (currentGameSaved || recordedMoves.length === 0 || !game.game_over()) return;
   currentGameSaved = true;
@@ -240,15 +354,22 @@ async function handleSquareClick(squareName) {
       lastMoveTimestamp = now;
       lastMoveTimeEl.textContent = `${moveDurationSec.toFixed(1)}s`;
 
+      const moveIndex = recordedMoves.length;
+      const moveColorLabel = move.color === "w" ? "bianco" : "nero";
+      const newFen = game.fen();
+
       recordedMoves.push({
-        n: recordedMoves.length + 1,
+        n: moveIndex + 1,
         player: myPlayer,
-        color: move.color === "w" ? "bianco" : "nero",
+        color: moveColorLabel,
         san: move.san,
-        fen: game.fen(),
+        fen: newFen,
         durationSec: Number(moveDurationSec.toFixed(2)),
         piecesLeft: countRemainingPieces(),
-        timestamp: now
+        timestamp: now,
+        eval_stockfish_cp: "",
+        eval_cp_num: 0,
+        qualita_mossa: ""
       });
 
       selectedSquare = null;
@@ -258,10 +379,30 @@ async function handleSquareClick(squareName) {
 
       await saveStateToFirebase();
 
-      if (game.game_over()) {
-        stopTimerLoop();
-        await archiveFinishedGame();
-      }
+      // Analisi Stockfish in coda senza bloccare il gioco
+      evalQueue = evalQueue.then(async () => {
+        const evalObj = await evaluateFenWithStockfish(newFen, 11);
+        updateEvalBar(evalObj);
+
+        if (recordedMoves[moveIndex]) {
+          const prevCp = moveIndex > 0 ? (recordedMoves[moveIndex - 1].eval_cp_num || 0) : 0;
+          recordedMoves[moveIndex].eval_stockfish_cp = evalObj.raw;
+          recordedMoves[moveIndex].eval_cp_num = evalObj.cp;
+          recordedMoves[moveIndex].qualita_mossa = classifyMoveQuality(
+            prevCp,
+            evalObj.cp,
+            moveColorLabel
+          );
+
+          renderMoves();
+          await saveStateToFirebase();
+        }
+
+        if (game.game_over()) {
+          stopTimerLoop();
+          await archiveFinishedGame();
+        }
+      });
     }
     return;
   }
@@ -297,7 +438,11 @@ function updateStatus() {
 
 function renderMoves() {
   moveListEl.innerHTML = recordedMoves
-    .map((m) => `<div>#${m.n} [${m.player || "?"} · ${m.color}] ${m.san} — ${m.durationSec}s</div>`)
+    .map((m) => {
+      const evalTxt = m.eval_stockfish_cp !== "" ? ` | eval ${m.eval_stockfish_cp}` : "";
+      const qualTxt = m.qualita_mossa ? ` (${m.qualita_mossa})` : "";
+      return `<div>#${m.n} [${m.player || "?"} · ${m.color}] ${m.san} — ${m.durationSec}s${evalTxt}${qualTxt}</div>`;
+    })
     .join("");
   moveListEl.scrollTop = moveListEl.scrollHeight;
 }
@@ -314,7 +459,6 @@ function downloadCsvFile(filename, csvContent) {
   URL.revokeObjectURL(url);
 }
 
-// Esporta SOLO le partite concluse salvate su Firebase
 btnExportCsv.addEventListener("click", async () => {
   const q = query(finishedGamesCol, orderBy("finishedAt", "asc"));
   const snap = await getDocs(q);
@@ -370,7 +514,7 @@ btnExportCsv.addEventListener("click", async () => {
 
     const moves = g.moves || [];
     const countQuality = (color, label) =>
-      moves.filter((m) => m.color === color && m.qualita_mossa === label).length || "";
+      moves.filter((m) => m.color === color && m.qualita_mossa === label).length;
 
     summaryRows.push([
       g.data || "",
@@ -432,6 +576,7 @@ btnReset.addEventListener("click", async () => {
   totalTimeEl.textContent = "00:00";
   lastMoveTimeEl.textContent = "0.0s";
   moveListEl.innerHTML = "";
+  updateEvalBar({ cp: 0, mate: null, label: "0.0" });
   renderBoard();
   await saveStateToFirebase();
 });
@@ -455,9 +600,19 @@ onSnapshot(
     currentGameSaved = Boolean(data.savedAsFinished);
 
     if (recordedMoves.length > 0) {
-      lastMoveTimeEl.textContent = `${recordedMoves[recordedMoves.length - 1].durationSec.toFixed(1)}s`;
+      const last = recordedMoves[recordedMoves.length - 1];
+      lastMoveTimeEl.textContent = `${last.durationSec.toFixed(1)}s`;
+      if (last.eval_stockfish_cp !== "" && last.eval_stockfish_cp !== undefined) {
+        const isMate = String(last.eval_stockfish_cp).includes("M");
+        updateEvalBar({
+          cp: last.eval_cp_num || 0,
+          mate: isMate ? 1 : null,
+          label: isMate ? last.eval_stockfish_cp : (Number(last.eval_cp_num || 0) / 100 > 0 ? `+${(last.eval_cp_num / 100).toFixed(1)}` : (last.eval_cp_num / 100).toFixed(1))
+        });
+      }
     } else {
       lastMoveTimeEl.textContent = "0.0s";
+      updateEvalBar({ cp: 0, mate: null, label: "0.0" });
     }
 
     if (gameStartTime && !game.game_over()) {

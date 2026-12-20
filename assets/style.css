@@ -221,7 +221,30 @@ body {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  margin-bottom: 6px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.log-title::-webkit-details-marker {
+  display: none;
+}
+
+.log-title::after {
+  content: "+";
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.log[open] .log-title::after {
+  content: "−";
+}
+
+.log[open] .move-list {
+  margin-top: 8px;
 }
 
 .move-list {
