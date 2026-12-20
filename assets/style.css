@@ -1,0 +1,181 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: #f4f4f2;
+  color: #111;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  display: flex;
+  justify-content: center;
+  padding: 24px 16px;
+}
+
+.app {
+  width: 100%;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 1px solid #111;
+  padding-bottom: 8px;
+}
+
+.title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.status {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.board-area {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+/* Barra del vantaggio stile Chess.com */
+.eval-bar {
+  position: relative;
+  width: 28px;
+  background: #2b2927;
+  border: 1px solid #111;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.eval-fill-white {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  background: #ffffff;
+  transition: height 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eval-label {
+  position: absolute;
+  width: 100%;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 700;
+  z-index: 2;
+  user-select: none;
+}
+
+.eval-label.is-white-adv {
+  bottom: 4px;
+  color: #2b2927;
+}
+
+.eval-label.is-black-adv {
+  top: 4px;
+  color: #ffffff;
+}
+
+/* Scacchiera 8x8 */
+.board {
+  flex: 1;
+  aspect-ratio: 1 / 1;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  border: 1px solid #111;
+}
+
+.square {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(24px, 7vw, 42px);
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+}
+
+.square.light {
+  background: #ffffff;
+}
+
+.square.dark {
+  background: #c8c8c4;
+}
+
+.square.selected {
+  background: #111 !important;
+  color: #fff;
+}
+
+.square.legal::after {
+  content: "";
+  width: 24%;
+  height: 24%;
+  border-radius: 50%;
+  background: rgba(17, 17, 17, 0.35);
+}
+
+.square.legal.has-piece::after {
+  width: 82%;
+  height: 82%;
+  background: transparent;
+  border: 3px solid rgba(17, 17, 17, 0.45);
+}
+
+.controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+
+.btn {
+  background: #111;
+  color: #fff;
+  border: none;
+  padding: 8px 14px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  opacity: 0.85;
+}
+
+.timers {
+  display: flex;
+  gap: 12px;
+}
+
+.log {
+  border-top: 1px solid #111;
+  padding-top: 10px;
+}
+
+.log-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 6px;
+}
+
+.move-list {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
