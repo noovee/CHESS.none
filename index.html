@@ -3,18 +3,29 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Scacchi Dataset — Passo 1</title>
-  <link rel="stylesheet" href="assets/style.css" />
+  <title>CHESS.none</title>
+  <link rel="stylesheet" href="assets/css/style.css" />
 </head>
 <body>
   <main class="app">
     <header class="topbar">
-      <div class="title">SCACCHI / TELEMETRIA</div>
-      <div id="status" class="status">Turno: Bianco</div>
+      <div class="title">CHESS.none</div>
+      <div id="syncStatus" class="sync-status">Connessione...</div>
     </header>
 
+    <!-- Scelta giocatore -->
+    <section class="player-bar">
+      <span class="label">Chi sta giocando?</span>
+      <div class="player-buttons">
+        <button id="btnWhite" class="btn-role active">Matteo (Bianco)</button>
+        <button id="btnBlack" class="btn-role">Lorenzo (Nero)</button>
+      </div>
+    </section>
+
+    <div id="status" class="status">Turno: Bianco</div>
+
     <section class="board-area">
-      <!-- Barra del vantaggio (la animeremo nel Passo 3 con Stockfish) -->
+      <!-- Barra del vantaggio stile Chess.com (la animeremo nel Passo 3 con Stockfish) -->
       <div class="eval-bar">
         <div class="eval-fill-white" id="evalWhite" style="height: 50%;"></div>
         <span class="eval-label is-white-adv" id="evalLabel">0.0</span>
@@ -40,6 +51,6 @@
 
   <!-- Libreria regole scacchi (chess.js) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="assets/js/app.js"></script>
 </body>
 </html>

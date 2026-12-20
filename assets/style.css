@@ -18,7 +18,7 @@ body {
   max-width: 520px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .topbar {
@@ -35,9 +35,45 @@ body {
   letter-spacing: 0.06em;
 }
 
+.sync-status {
+  font-size: 11px;
+  color: #555;
+}
+
+.sync-status.ok {
+  color: #111;
+  font-weight: 600;
+}
+
+.player-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+
+.player-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.btn-role {
+  background: #fff;
+  color: #111;
+  border: 1px solid #111;
+  padding: 6px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.btn-role.active {
+  background: #111;
+  color: #fff;
+}
+
 .status {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .board-area {
