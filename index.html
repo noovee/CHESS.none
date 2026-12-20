@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CHESS.none</title>
-  <link rel="stylesheet" href="assets/css/style.css" />
+  <link rel="stylesheet" href="assets/style.css" />
 </head>
 <body>
   <main class="app">
@@ -13,19 +13,29 @@
       <div id="syncStatus" class="sync-status">Connessione...</div>
     </header>
 
-    <!-- Scelta giocatore -->
-    <section class="player-bar">
-      <span class="label">Chi sta giocando?</span>
-      <div class="player-buttons">
-        <button id="btnWhite" class="btn-role active">Matteo (Bianco)</button>
-        <button id="btnBlack" class="btn-role">Lorenzo (Nero)</button>
+    <!-- Scelta separata: CHI sei e CHE COLORE hai -->
+    <section class="setup-bar">
+      <div class="setup-group">
+        <span class="label">Giocatore</span>
+        <div class="player-buttons">
+          <button id="btnPlayerMatteo" class="btn-role active">Matteo</button>
+          <button id="btnPlayerLorenzo" class="btn-role">Lorenzo</button>
+        </div>
+      </div>
+
+      <div class="setup-group">
+        <span class="label">Colore</span>
+        <div class="player-buttons">
+          <button id="btnColorWhite" class="btn-role active">Bianco</button>
+          <button id="btnColorBlack" class="btn-role">Nero</button>
+        </div>
       </div>
     </section>
 
     <div id="status" class="status">Turno: Bianco</div>
 
     <section class="board-area">
-      <!-- Barra del vantaggio stile Chess.com (la animeremo nel Passo 3 con Stockfish) -->
+      <!-- Barra del vantaggio stile Chess.com (la animeremo con Stockfish nel prossimo passo) -->
       <div class="eval-bar">
         <div class="eval-fill-white" id="evalWhite" style="height: 50%;"></div>
         <span class="eval-label is-white-adv" id="evalLabel">0.0</span>
@@ -36,10 +46,13 @@
     </section>
 
     <section class="controls">
-      <button id="btnReset" class="btn">Nuova partita</button>
+      <div class="controls-left">
+        <button id="btnReset" class="btn">Nuova partita</button>
+        <button id="btnExportCsv" class="btn btn-outline">Scarica CSV</button>
+      </div>
       <div class="timers">
-        <span>Tempo partita: <strong id="totalTime">00:00</strong></span>
-        <span>Ultima mossa: <strong id="lastMoveTime">0.0s</strong></span>
+        <span>Tempo: <strong id="totalTime">00:00</strong></span>
+        <span>Ultima: <strong id="lastMoveTime">0.0s</strong></span>
       </div>
     </section>
 
@@ -51,6 +64,6 @@
 
   <!-- Libreria regole scacchi (chess.js) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
-  <script type="module" src="assets/js/app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

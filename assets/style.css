@@ -45,23 +45,31 @@ body {
   font-weight: 600;
 }
 
-.player-bar {
+.setup-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
   font-size: 12px;
+}
+
+.setup-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .player-buttons {
   display: flex;
-  gap: 6px;
+  gap: 4px;
 }
 
 .btn-role {
   background: #fff;
   color: #111;
   border: 1px solid #111;
-  padding: 6px 10px;
+  padding: 5px 10px;
   font-size: 11px;
   cursor: pointer;
 }
@@ -82,7 +90,6 @@ body {
   align-items: stretch;
 }
 
-/* Barra del vantaggio stile Chess.com */
 .eval-bar {
   position: relative;
   width: 28px;
@@ -121,7 +128,6 @@ body {
   color: #ffffff;
 }
 
-/* Scacchiera 8x8 */
 .board {
   flex: 1;
   aspect-ratio: 1 / 1;
@@ -173,16 +179,28 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 12px;
+}
+
+.controls-left {
+  display: flex;
+  gap: 6px;
 }
 
 .btn {
   background: #111;
   color: #fff;
-  border: none;
-  padding: 8px 14px;
+  border: 1px solid #111;
+  padding: 7px 12px;
   font-size: 12px;
   cursor: pointer;
+}
+
+.btn-outline {
+  background: #fff;
+  color: #111;
 }
 
 .btn:hover {
