@@ -4,66 +4,179 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CHESS.none</title>
-  <link rel="stylesheet" href="assets/style.css" />
+  <link rel="stylesheet" href="assets/style.css?v=6" />
 </head>
 <body>
-  <main class="app">
-    <header class="topbar">
-      <div class="title">CHESS.none</div>
-      <div id="syncStatus" class="sync-status">Connessione...</div>
-    </header>
+  <div id="app" class="app">
+    <!-- Colonna sinistra: identità, setup e controlli partita -->
+    <aside class="sidebar-left" aria-label="Controlli partita">
+      <div class="sidebar-top">
+        <header class="topbar">
+          <div class="title">CHESS.none</div>
+          <div id="syncStatus" class="sync-status">Connessione...</div>
+        </header>
 
-    <!-- Scelta separata: CHI sei e CHE COLORE hai -->
-    <section class="setup-bar">
-      <div class="setup-group">
-        <span class="label">Giocatore</span>
-        <div class="player-buttons">
-          <button id="btnPlayerLorenzo" class="btn-role active">Lorenzo</button>
-          <button id="btnPlayerMatteo" class="btn-role">Matteo</button>
+        <div id="status" class="status">Turno: Bianco</div>
+
+        <section class="panel-section">
+          <div class="section-label">Giocatore</div>
+          <div class="btn-group">
+            <button id="btnPlayerLorenzo" class="btn-role">Lorenzo</button>
+            <button id="btnPlayerMatteo" class="btn-role">Matteo</button>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-label">Colore</div>
+          <div class="btn-group">
+            <button id="btnColorWhite" class="btn-role">Bianco</button>
+            <button id="btnColorBlack" class="btn-role">Nero</button>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-label">Partita</div>
+          <div class="actions-stack">
+            <button id="btnReset" class="btn">Nuova partita</button>
+            <div class="btn-group">
+              <button id="btnDraw" class="btn btn-outline">Patta</button>
+              <button id="btnResign" class="btn btn-outline">Abbandona</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button id="btnToggleData" class="btn btn-outline btn-data-toggle" aria-expanded="false" aria-controls="dataDrawer">
+          <span>Dati e analisi</span>
+          <span class="toggle-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Area centrale: scacchiera e orologi minimal sopra/sotto -->
+    <main class="stage-center">
+      <div id="boardStage" class="board-stage">
+        <div id="clockBlack" class="clock-strip clock-black-strip" aria-label="Timer Nero">
+          <div class="clock-identity">
+            <span class="clock-swatch swatch-b" aria-hidden="true"></span>
+            <span id="clockBlackLabel" class="clock-name">Matteo</span>
+            <span class="clock-side">Nero</span>
+          </div>
+          <div class="clock-readout">
+            <span class="clock-dot" aria-hidden="true"></span>
+            <span id="clockBlackTime" class="clock-time">10:00</span>
+          </div>
+        </div>
+
+        <div class="board-wrap">
+          <div id="board" class="board"></div>
+
+          <div id="promotionOverlay" class="promotion-overlay" hidden>
+            <div class="promotion-dialog" role="dialog" aria-modal="true" aria-label="Scegli pezzo per la promozione">
+              <div class="promotion-title">Promuovi pedone</div>
+              <div id="promotionChoices" class="promotion-choices"></div>
+              <button id="btnCancelPromotion" type="button" class="promotion-cancel">Annulla</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="clockWhite" class="clock-strip clock-white-strip" aria-label="Timer Bianco">
+          <div class="clock-identity">
+            <span class="clock-swatch swatch-w" aria-hidden="true"></span>
+            <span id="clockWhiteLabel" class="clock-name">Lorenzo</span>
+            <span class="clock-side">Bianco</span>
+          </div>
+          <div class="clock-readout">
+            <span class="clock-dot" aria-hidden="true"></span>
+            <span id="clockWhiteTime" class="clock-time">10:00</span>
+          </div>
         </div>
       </div>
+    </main>
 
-      <div class="setup-group">
-        <span class="label">Colore</span>
-        <div class="player-buttons">
-          <button id="btnColorWhite" class="btn-role active">Bianco</button>
-          <button id="btnColorBlack" class="btn-role">Nero</button>
-        </div>
+    <!-- Cassetto destro: Stockfish, metriche 0-1, log mosse, export -->
+    <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+    <aside id="dataDrawer" class="drawer-right" aria-label="Pannello dati e analisi" aria-hidden="true">
+      <div class="drawer-inner">
+        <header class="drawer-header">
+          <span class="drawer-title">Dati & Analisi</span>
+          <button id="btnCloseData" type="button" class="btn-icon" aria-label="Chiudi pannello dati">✕</button>
+        </header>
+
+        <section class="drawer-section">
+          <div class="eval-head">
+            <span class="section-label">Valutazione Stockfish</span>
+            <strong id="evalLabel" class="eval-score is-white-adv">0.0</strong>
+          </div>
+          <div id="evalBar" class="eval-bar-h" aria-label="Barra valutazione Stockfish">
+            <div class="eval-fill-white-h" id="evalWhite" style="width: 50%;"></div>
+            <span class="eval-mid-tick" aria-hidden="true"></span>
+          </div>
+          <div class="eval-legend">
+            <span>Bianco</span>
+            <span>Nero</span>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <div class="section-label">Metriche normalizzate (0–1)</div>
+          <div class="metrics-grid" aria-label="Valori normalizzati 0-1">
+            <div class="metric" title="Equilibrio (0 Nero — 0.5 Pari — 1 Bianco)">
+              <div class="metric-head"><span>BAL</span><strong id="mBalance">0.50</strong></div>
+              <div class="metric-track"><div id="bBalance" class="metric-fill" style="width: 50%;"></div></div>
+            </div>
+            <div class="metric" title="Densità materiale (pezzi rimasti)">
+              <div class="metric-head"><span>DEN</span><strong id="mDensity">1.00</strong></div>
+              <div class="metric-track"><div id="bDensity" class="metric-fill" style="width: 100%;"></div></div>
+            </div>
+            <div class="metric" title="Ritmo di pensiero (logaritmico)">
+              <div class="metric-head"><span>PAC</span><strong id="mPace">0.00</strong></div>
+              <div class="metric-track"><div id="bPace" class="metric-fill" style="width: 0%;"></div></div>
+            </div>
+            <div class="metric" title="Volatilità (sbalzo valutazione)">
+              <div class="metric-head"><span>VOL</span><strong id="mVolatility">0.00</strong></div>
+              <div class="metric-track"><div id="bVolatility" class="metric-fill" style="width: 0%;"></div></div>
+            </div>
+            <div class="metric" title="Mobilità (scelte legali disponibili)">
+              <div class="metric-head"><span>MOB</span><strong id="mMobility">0.44</strong></div>
+              <div class="metric-track"><div id="bMobility" class="metric-fill" style="width: 44%;"></div></div>
+            </div>
+            <div class="metric" title="Precisione della mossa">
+              <div class="metric-head"><span>ACC</span><strong id="mAccuracy">1.00</strong></div>
+              <div class="metric-track"><div id="bAccuracy" class="metric-fill" style="width: 100%;"></div></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="drawer-section timers-box">
+          <div class="timer-stat">
+            <span>Durata partita</span>
+            <strong id="totalTime">00:00</strong>
+          </div>
+          <div class="timer-stat">
+            <span>Ultima mossa</span>
+            <strong id="lastMoveTime">0.0s</strong>
+          </div>
+        </section>
+
+        <section class="drawer-section log-section">
+          <div class="section-label">Resoconto mosse</div>
+          <div id="moveList" class="move-list"></div>
+        </section>
+
+        <footer class="drawer-footer">
+          <div class="section-label">Esporta dataset</div>
+          <div class="btn-group">
+            <button id="btnExportCsv" class="btn btn-outline">CSV</button>
+            <button id="btnExportJson" class="btn btn-outline">JSON</button>
+          </div>
+        </footer>
       </div>
-    </section>
+    </aside>
+  </div>
 
-    <div id="status" class="status">Turno: Bianco</div>
-
-    <section class="board-area">
-      <!-- Barra del vantaggio stile Chess.com (la animeremo con Stockfish nel prossimo passo) -->
-      <div class="eval-bar">
-        <div class="eval-fill-white" id="evalWhite" style="height: 50%;"></div>
-        <span class="eval-label is-white-adv" id="evalLabel">0.0</span>
-      </div>
-
-      <!-- Scacchiera 8x8 -->
-      <div id="board" class="board"></div>
-    </section>
-
-    <section class="controls">
-      <div class="controls-left">
-        <button id="btnReset" class="btn">Nuova partita</button>
-        <button id="btnExportCsv" class="btn btn-outline">Scarica CSV</button>
-      </div>
-      <div class="timers">
-        <span>Tempo: <strong id="totalTime">00:00</strong></span>
-        <span>Ultima: <strong id="lastMoveTime">0.0s</strong></span>
-      </div>
-    </section>
-
-    <details class="log">
-      <summary class="log-title">Resoconto mosse</summary>
-      <div id="moveList" class="move-list"></div>
-    </details>
-  </main>
-
-  <!-- Libreria regole scacchi (chess.js) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=6"></script>
 </body>
 </html>
