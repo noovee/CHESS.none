@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CHESS.none</title>
-  <link rel="stylesheet" href="assets/style.css?v=6" />
+  <link rel="stylesheet" href="assets/style.css?v=8" />
 </head>
 <body>
   <div id="app" class="app">
@@ -58,10 +58,13 @@
     <main class="stage-center">
       <div id="boardStage" class="board-stage">
         <div id="clockBlack" class="clock-strip clock-black-strip" aria-label="Timer Nero">
-          <div class="clock-identity">
-            <span class="clock-swatch swatch-b" aria-hidden="true"></span>
-            <span id="clockBlackLabel" class="clock-name">Matteo</span>
-            <span class="clock-side">Nero</span>
+          <div class="clock-left">
+            <div class="clock-identity">
+              <span class="clock-swatch swatch-b" aria-hidden="true"></span>
+              <span id="clockBlackLabel" class="clock-name">Matteo</span>
+              <span class="clock-side">Nero</span>
+            </div>
+            <div id="capturedByBlack" class="captured-strip" aria-label="Pezzi catturati dal Nero"></div>
           </div>
           <div class="clock-readout">
             <span class="clock-dot" aria-hidden="true"></span>
@@ -82,10 +85,13 @@
         </div>
 
         <div id="clockWhite" class="clock-strip clock-white-strip" aria-label="Timer Bianco">
-          <div class="clock-identity">
-            <span class="clock-swatch swatch-w" aria-hidden="true"></span>
-            <span id="clockWhiteLabel" class="clock-name">Lorenzo</span>
-            <span class="clock-side">Bianco</span>
+          <div class="clock-left">
+            <div class="clock-identity">
+              <span class="clock-swatch swatch-w" aria-hidden="true"></span>
+              <span id="clockWhiteLabel" class="clock-name">Lorenzo</span>
+              <span class="clock-side">Bianco</span>
+            </div>
+            <div id="capturedByWhite" class="captured-strip" aria-label="Pezzi catturati dal Bianco"></div>
           </div>
           <div class="clock-readout">
             <span class="clock-dot" aria-hidden="true"></span>
@@ -95,7 +101,7 @@
       </div>
     </main>
 
-    <!-- Cassetto destro: Stockfish, metriche 0-1, log mosse, export -->
+    <!-- Cassetto destro: Stockfish, 4 metriche 0-1, log mosse, export + legenda -->
     <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
     <aside id="dataDrawer" class="drawer-right" aria-label="Pannello dati e analisi" aria-hidden="true">
       <div class="drawer-inner">
@@ -134,15 +140,7 @@
               <div class="metric-head"><span>PAC</span><strong id="mPace">0.00</strong></div>
               <div class="metric-track"><div id="bPace" class="metric-fill" style="width: 0%;"></div></div>
             </div>
-            <div class="metric" title="Volatilità (sbalzo valutazione)">
-              <div class="metric-head"><span>VOL</span><strong id="mVolatility">0.00</strong></div>
-              <div class="metric-track"><div id="bVolatility" class="metric-fill" style="width: 0%;"></div></div>
-            </div>
-            <div class="metric" title="Mobilità (scelte legali disponibili)">
-              <div class="metric-head"><span>MOB</span><strong id="mMobility">0.44</strong></div>
-              <div class="metric-track"><div id="bMobility" class="metric-fill" style="width: 44%;"></div></div>
-            </div>
-            <div class="metric" title="Precisione della mossa">
+            <div class="metric" title="Precisione della singola mossa">
               <div class="metric-head"><span>ACC</span><strong id="mAccuracy">1.00</strong></div>
               <div class="metric-track"><div id="bAccuracy" class="metric-fill" style="width: 100%;"></div></div>
             </div>
@@ -167,9 +165,10 @@
 
         <footer class="drawer-footer">
           <div class="section-label">Esporta dataset</div>
-          <div class="btn-group">
+          <div class="btn-group btn-group-3">
             <button id="btnExportCsv" class="btn btn-outline">CSV</button>
             <button id="btnExportJson" class="btn btn-outline">JSON</button>
+            <button id="btnExportLegend" class="btn btn-outline">Legenda</button>
           </div>
         </footer>
       </div>
@@ -177,6 +176,6 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
-  <script type="module" src="app.js?v=6"></script>
+  <script type="module" src="app.js?v=8"></script>
 </body>
 </html>

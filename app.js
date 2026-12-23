@@ -11,7 +11,7 @@ import {
   runTransaction
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
-console.info("[CHESS.none] app.js v6 attivo — layout 3 colonne + cassetto dati");
+console.info("[CHESS.none] app.js v8 attivo — pezzi catturati & vantaggio materiale sulle righe timer");
 
 const firebaseConfig = {
   apiKey: "AIzaSyC7yjNgHWQumIMPxxPIzojGsMTH0eYnbZI",
@@ -34,6 +34,46 @@ const INITIAL_CLOCK_MS = 10 * 60 * 1000;
 const LOW_TIME_MS = 60 * 1000;
 const TENTHS_THRESHOLD_MS = 20 * 1000;
 
+// Valori pezzi per materiale e rilevazione sacrifici
+const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const INITIAL_PIECE_COUNTS = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+const CAPTURED_DISPLAY_ORDER = ["q", "r", "b", "n", "p"];
+
+// Scala qualità mosse (8 livelli)
+const QUALITY_LEVELS = [
+  "Geniale",
+  "Grande mossa",
+  "Migliore",
+  "Buona",
+  "Mossa mancata",
+  "Imprecisione",
+  "Errore",
+  "Errore grave"
+];
+
+const QUALITY_META = {
+  "Geniale": { symbol: "!!", css: "q-brilliant" },
+  "Grande mossa": { symbol: "!", css: "q-great" },
+  "Migliore": { symbol: "★", css: "q-best" },
+  "Buona": { symbol: "", css: "" },
+  "Mossa mancata": { symbol: "×", css: "q-miss" },
+  "Imprecisione": { symbol: "?!", css: "q-inaccuracy" },
+  "Errore": { symbol: "?", css: "q-mistake" },
+  "Errore grave": { symbol: "??", css: "q-blunder" }
+};
+
+// Compatibilità con eventuali partite salvate prima di v7
+function normalizeQualityLabel(raw) {
+  if (!raw) return "";
+  const map = {
+    migliore: "Migliore",
+    buona: "Buona",
+    media: "Imprecisione",
+    sbagliata: "Errore"
+  };
+  return map[raw] || raw;
+}
+
 // DOM
 const appEl = document.getElementById("app");
 const boardStageEl = document.getElementById("boardStage");
@@ -55,12 +95,15 @@ const clockWhiteLabelEl = document.getElementById("clockWhiteLabel");
 const clockBlackLabelEl = document.getElementById("clockBlackLabel");
 const clockWhiteTimeEl = document.getElementById("clockWhiteTime");
 const clockBlackTimeEl = document.getElementById("clockBlackTime");
+const capturedByWhiteEl = document.getElementById("capturedByWhite");
+const capturedByBlackEl = document.getElementById("capturedByBlack");
 
 const btnReset = document.getElementById("btnReset");
 const btnDraw = document.getElementById("btnDraw");
 const btnResign = document.getElementById("btnResign");
 const btnExportCsv = document.getElementById("btnExportCsv");
 const btnExportJson = document.getElementById("btnExportJson");
+const btnExportLegend = document.getElementById("btnExportLegend");
 
 const evalWhiteEl = document.getElementById("evalWhite");
 const evalLabelEl = document.getElementById("evalLabel");
@@ -78,8 +121,6 @@ const metricEls = {
   balance: { val: document.getElementById("mBalance"), bar: document.getElementById("bBalance") },
   density: { val: document.getElementById("mDensity"), bar: document.getElementById("bDensity") },
   pace: { val: document.getElementById("mPace"), bar: document.getElementById("bPace") },
-  volatility: { val: document.getElementById("mVolatility"), bar: document.getElementById("bVolatility") },
-  mobility: { val: document.getElementById("mMobility"), bar: document.getElementById("bMobility") },
   accuracy: { val: document.getElementById("mAccuracy"), bar: document.getElementById("bAccuracy") }
 };
 
@@ -155,6 +196,9 @@ let manualEnd = null;
 let dragState = null;
 let pendingPromotion = null;
 
+// Cache locale delle valutazioni MultiPV (per evitare di rianalizzare la stessa posizione)
+const positionAnalysisCache = new Map();
+
 function generateGameId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
     return crypto.randomUUID();
@@ -173,21 +217,28 @@ function setDataDrawerOpen(open) {
   drawerBackdropEl.setAttribute("aria-hidden", String(!isDataDrawerOpen));
 }
 
-btnToggleData.addEventListener("click", () => {
-  setDataDrawerOpen(!isDataDrawerOpen);
-});
+btnToggleData.addEventListener("click", () => setDataDrawerOpen(!isDataDrawerOpen));
+btnCloseData.addEventListener("click", () => setDataDrawerOpen(false));
+drawerBackdropEl.addEventListener("click", () => setDataDrawerOpen(false));
 
-btnCloseData.addEventListener("click", () => {
-  setDataDrawerOpen(false);
-});
-
-drawerBackdropEl.addEventListener("click", () => {
-  setDataDrawerOpen(false);
-});
-
-// Normalizzazione 0.0000 -> 1.0000
+// ==========================================
+// NORMALIZZAZIONE 0–1 (4 METRICHE PULITE)
+// ==========================================
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const round4 = (v) => Number(clamp01(v).toFixed(4));
+
+function evalToWhiteWinProb(cp = 0, mate = null) {
+  if (mate !== null && mate !== undefined) {
+    return mate > 0 ? 1 : 0;
+  }
+  return 1 / (1 + Math.exp(-cp / 400));
+}
+
+function evalToMoverWinProb(evalObj, moverIsWhite) {
+  if (!evalObj) return 0.5;
+  const whiteWp = evalToWhiteWinProb(evalObj.cp ?? 0, evalObj.mate ?? null);
+  return moverIsWhite ? whiteWp : 1 - whiteWp;
+}
 
 function computeNormalizedMetrics({
   evalCp = 0,
@@ -196,57 +247,52 @@ function computeNormalizedMetrics({
   moverColor = "bianco",
   durationSec = 0,
   piecesLeft = 32,
-  legalMovesBefore = 20
+  wpLoss = null
 }) {
-  let balance = 0.5;
-  if (mate !== null) {
-    balance = mate > 0 ? 1 : 0;
-  } else {
-    balance = 1 / (1 + Math.exp(-evalCp / 400));
-  }
-
+  const balance = evalToWhiteWinProb(evalCp, mate);
   const density = (piecesLeft - 2) / 30;
   const pace = Math.log1p(Math.max(0, durationSec)) / Math.log1p(60);
 
   const clampCp = (c) => Math.max(-1200, Math.min(1200, c));
   const currC = clampCp(evalCp);
   const prevC = clampCp(prevEvalCp);
-  const volatility = Math.abs(currC - prevC) / 400;
+  const lossCp = Math.max(0, moverColor === "bianco" ? (prevC - currC) : (currC - prevC));
 
-  const mobility = legalMovesBefore / 45;
+  const effectiveWpLoss = typeof wpLoss === "number"
+    ? Math.max(0, wpLoss)
+    : Math.max(0, evalToMoverWinProb({ cp: prevC, mate: null }, moverColor === "bianco") -
+        evalToMoverWinProb({ cp: currC, mate }, moverColor === "bianco"));
 
-  const loss = Math.max(
-    0,
-    moverColor === "bianco" ? (prevC - currC) : (currC - prevC)
-  );
-  const accuracy = Math.exp(-loss / 150);
+  // Accuratezza della singola mossa basata sul calo di probabilità di vittoria
+  const accuracy = Math.exp(-4.35 * effectiveWpLoss);
 
   return {
     balance: round4(balance),
     density: round4(density),
     pace: round4(pace),
-    volatility: round4(volatility),
-    mobility: round4(mobility),
     accuracy: round4(accuracy),
-    lossCp: Math.round(loss)
+    lossCp: Math.round(lossCp),
+    wpLoss: round4(effectiveWpLoss)
   };
 }
 
 function computeGameSummaryNorm(moves, piecesFinal) {
-  const avg = (key) => {
-    const vals = moves
+  const avgFiltered = (list, key) => {
+    const vals = list
       .map((m) => m.norm?.[key])
       .filter((v) => typeof v === "number" && !Number.isNaN(v));
     if (vals.length === 0) return 0;
     return round4(vals.reduce((a, b) => a + b, 0) / vals.length);
   };
 
+  const whiteMoves = moves.filter((m) => m.color === "bianco");
+  const blackMoves = moves.filter((m) => m.color === "nero");
+
   return {
-    avg_balance: avg("balance"),
-    avg_pace: avg("pace"),
-    avg_volatility: avg("volatility"),
-    avg_mobility: avg("mobility"),
-    avg_accuracy: avg("accuracy"),
+    avg_balance: avgFiltered(moves, "balance"),
+    avg_pace: avgFiltered(moves, "pace"),
+    avg_accuracy_white: avgFiltered(whiteMoves, "accuracy"),
+    avg_accuracy_black: avgFiltered(blackMoves, "accuracy"),
     final_density: round4((piecesFinal - 2) / 30),
     game_length: round4(moves.length / 100)
   };
@@ -254,13 +300,219 @@ function computeGameSummaryNorm(moves, piecesFinal) {
 
 function updateMetricsUI(norm) {
   if (!norm) {
-    norm = { balance: 0.5, density: 1, pace: 0, volatility: 0, mobility: 0.44, accuracy: 1 };
+    norm = { balance: 0.5, density: 1, pace: 0, accuracy: 1 };
   }
   for (const key of Object.keys(metricEls)) {
     const v = typeof norm[key] === "number" ? clamp01(norm[key]) : 0;
     metricEls[key].val.textContent = v.toFixed(2);
     metricEls[key].bar.style.width = `${(v * 100).toFixed(1)}%`;
   }
+}
+
+// ==========================================
+// QUALITÀ MOSSE A 8 LIVELLI (STILE CHESS.COM)
+// ==========================================
+function getMaterialBalance(chessInstance, color) {
+  const board = chessInstance.board();
+  let diff = 0;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (!p) continue;
+      const v = PIECE_VALUES[p.type] || 0;
+      diff += p.color === color ? v : -v;
+    }
+  }
+  return diff;
+}
+
+// ==========================================
+// PEZZI CATTURATI & VANTAGGIO MATERIALE
+// ==========================================
+function getCapturedCounts() {
+  const counts = {
+    w: { q: 0, r: 0, b: 0, n: 0, p: 0 }, // pezzi neri catturati dal Bianco
+    b: { q: 0, r: 0, b: 0, n: 0, p: 0 }  // pezzi bianchi catturati dal Nero
+  };
+
+  const history = game.history({ verbose: true });
+  if (history.length > 0) {
+    for (const move of history) {
+      if (move.captured && counts[move.color]?.[move.captured] !== undefined) {
+        counts[move.color][move.captured]++;
+      }
+    }
+    return counts;
+  }
+
+  // Fallback se la posizione è stata caricata solo da FEN senza storico PGN
+  const onBoard = {
+    w: { q: 0, r: 0, b: 0, n: 0, p: 0 },
+    b: { q: 0, r: 0, b: 0, n: 0, p: 0 }
+  };
+  const board = game.board();
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (p && onBoard[p.color]?.[p.type] !== undefined) {
+        onBoard[p.color][p.type]++;
+      }
+    }
+  }
+
+  for (const type of CAPTURED_DISPLAY_ORDER) {
+    counts.w[type] = Math.max(0, INITIAL_PIECE_COUNTS[type] - onBoard.b[type]);
+    counts.b[type] = Math.max(0, INITIAL_PIECE_COUNTS[type] - onBoard.w[type]);
+  }
+  return counts;
+}
+
+function buildCapturedHtml(pieceCounts, pieceColor, advantage) {
+  const parts = [];
+
+  for (const type of CAPTURED_DISPLAY_ORDER) {
+    const count = pieceCounts[type] || 0;
+    if (count <= 0) continue;
+
+    let icons = "";
+    for (let i = 0; i < count; i++) {
+      icons += `<span class="captured-piece">${createPieceSvg(pieceColor, type)}</span>`;
+    }
+    parts.push(`<span class="captured-group">${icons}</span>`);
+  }
+
+  if (advantage > 0) {
+    parts.push(`<span class="material-adv">+${advantage}</span>`);
+  }
+
+  return parts.join("");
+}
+
+function renderCapturedPieces() {
+  if (!capturedByWhiteEl || !capturedByBlackEl) return;
+
+  const captured = getCapturedCounts();
+  const whiteBalance = getMaterialBalance(game, "w");
+  const whiteAdv = whiteBalance > 0 ? whiteBalance : 0;
+  const blackAdv = whiteBalance < 0 ? -whiteBalance : 0;
+
+  capturedByWhiteEl.innerHTML = buildCapturedHtml(captured.w, "b", whiteAdv);
+  capturedByBlackEl.innerHTML = buildCapturedHtml(captured.b, "w", blackAdv);
+}
+
+function isMaterialSacrifice(fenBefore, moveObj, fenAfter) {
+  const color = moveObj.color;
+  const beforeChess = new Chess(fenBefore);
+  const afterChess = new Chess(fenAfter);
+  if (afterChess.in_checkmate()) return false;
+
+  const matBefore = getMaterialBalance(beforeChess, color);
+  const matAfter = getMaterialBalance(afterChess, color);
+
+  const oppCaptures = afterChess.moves({ verbose: true }).filter((m) => m.captured);
+  if (oppCaptures.length === 0) return false;
+
+  for (const cap of oppCaptures) {
+    const lostVal = PIECE_VALUES[cap.captured] || 0;
+    if (lostVal < 3) continue; // Almeno Cavallo/Alfiere/Torre/Regina
+
+    // Richiede che il sacrificio coinvolga il pezzo appena mosso oppure un contrattacco/scacco
+    const isRelevantSacrifice =
+      cap.to === moveObj.to || afterChess.in_check() || Boolean(moveObj.captured);
+    if (!isRelevantSacrifice) continue;
+
+    const sim = new Chess(fenAfter);
+    sim.move({ from: cap.from, to: cap.to, promotion: cap.promotion || "q" });
+
+    const recaptures = sim.moves({ verbose: true }).filter((m) => m.to === cap.to && m.captured);
+    let worstNetSwing;
+    if (recaptures.length === 0) {
+      worstNetSwing = (matAfter - lostVal) - matBefore;
+    } else {
+      const oppPieceVal = PIECE_VALUES[cap.piece] || 0;
+      worstNetSwing = (matAfter - lostVal + oppPieceVal) - matBefore;
+    }
+
+    if (worstNetSwing <= -2) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function classifyMoveQuality({
+  moveIndex,
+  moverIsWhite,
+  playedUci,
+  preAnalysis,
+  afterAnalysis,
+  wpLoss,
+  prevWpLoss,
+  isSacrifice
+}) {
+  const bestEval = preAnalysis ? { cp: preAnalysis.cp, mate: preAnalysis.mate } : null;
+  const secondEval = preAnalysis?.second || null;
+  const bestUci = preAnalysis?.bestMoveUci || null;
+  const isExactBest = Boolean(bestUci && playedUci === bestUci);
+
+  const wpBest = evalToMoverWinProb(bestEval, moverIsWhite);
+  const wpSecond = secondEval ? evalToMoverWinProb(secondEval, moverIsWhite) : null;
+  const wpAfter = evalToMoverWinProb(afterAnalysis, moverIsWhite);
+  const gapToSecond = wpSecond !== null ? Math.max(0, wpBest - wpSecond) : 0;
+
+  const hadForcedMate =
+    bestEval?.mate !== null &&
+    bestEval?.mate !== undefined &&
+    ((moverIsWhite && bestEval.mate > 0) || (!moverIsWhite && bestEval.mate < 0));
+
+  const keptForcedMate =
+    afterAnalysis?.mate !== null &&
+    afterAnalysis?.mate !== undefined &&
+    ((moverIsWhite && afterAnalysis.mate > 0) || (!moverIsWhite && afterAnalysis.mate < 0));
+
+  // 1. Geniale (!!): sacrificio di materiale approvato da Stockfish in posizione non già decisa
+  if (
+    moveIndex >= 4 &&
+    isSacrifice &&
+    wpLoss <= 0.025 &&
+    wpBest < 0.88 &&
+    wpAfter >= 0.45 &&
+    (isExactBest || gapToSecond >= 0.06)
+  ) {
+    return "Geniale";
+  }
+
+  // 2. Grande mossa (!): unica mossa davvero buona con netto stacco dalla seconda scelta
+  if (
+    moveIndex >= 4 &&
+    (isExactBest || wpLoss <= 0.015) &&
+    wpBest < 0.94 &&
+    wpAfter >= 0.35 &&
+    gapToSecond >= 0.14
+  ) {
+    return "Grande mossa";
+  }
+
+  // 3. Mossa mancata (×): mancato matto forzato o chiara occasione vincente/punizione
+  if (hadForcedMate && !keptForcedMate && wpAfter >= 0.35) {
+    return "Mossa mancata";
+  }
+  if (
+    wpLoss >= 0.12 &&
+    wpAfter >= 0.35 &&
+    ((wpBest >= 0.70 && gapToSecond >= 0.12) ||
+      (prevWpLoss >= 0.12 && wpBest >= 0.62 && gapToSecond >= 0.10))
+  ) {
+    return "Mossa mancata";
+  }
+
+  // 4–8. Scala standard basata sul calo di probabilità di vittoria
+  if (isExactBest || wpLoss <= 0.02) return "Migliore";
+  if (wpLoss <= 0.05) return "Buona";
+  if (wpLoss <= 0.10) return "Imprecisione";
+  if (wpLoss <= 0.20) return "Errore";
+  return "Errore grave";
 }
 
 // ==========================================
@@ -391,7 +643,9 @@ async function handleTimeout(flaggedColor) {
   await archiveFinishedGame();
 }
 
-// Stockfish (Web Worker)
+// ==========================================
+// STOCKFISH (WEB WORKER CON MULTIPV 2)
+// ==========================================
 let stockfishWorker = null;
 let evalQueue = Promise.resolve();
 
@@ -401,6 +655,7 @@ function initStockfish() {
     const blob = new Blob([workerCode], { type: "application/javascript" });
     stockfishWorker = new Worker(URL.createObjectURL(blob));
     stockfishWorker.postMessage("uci");
+    stockfishWorker.postMessage("setoption name MultiPV value 2");
   } catch (err) {
     console.warn("Stockfish non inizializzato:", err);
   }
@@ -408,64 +663,115 @@ function initStockfish() {
 
 initStockfish();
 
-function evaluatePosition(fen, depth = 11) {
+function formatEvalDisplay(cp, mate) {
+  if (mate !== null && mate !== undefined) {
+    const label = mate === 0 ? "#" : (mate > 0 ? `M${mate}` : `-M${Math.abs(mate)}`);
+    const raw = mate === 0 ? "M0" : label;
+    return { label, raw };
+  }
+  const pawns = cp / 100;
+  return {
+    label: pawns > 0 ? `+${pawns.toFixed(1)}` : pawns.toFixed(1),
+    raw: String(cp)
+  };
+}
+
+function evaluatePositionMultiPV(fen, depth = 11) {
+  if (positionAnalysisCache.has(fen)) {
+    return Promise.resolve(positionAnalysisCache.get(fen));
+  }
+
   const temp = new Chess(fen);
   if (temp.in_checkmate()) {
     const whiteWon = temp.turn() === "b";
-    return Promise.resolve({
+    const res = {
       cp: whiteWon ? 10000 : -10000,
       mate: whiteWon ? 1 : -1,
       label: "#",
-      raw: whiteWon ? "M0" : "-M0"
-    });
+      raw: whiteWon ? "M0" : "-M0",
+      bestMoveUci: null,
+      second: null
+    };
+    positionAnalysisCache.set(fen, res);
+    return Promise.resolve(res);
   }
   if (temp.in_draw() || temp.in_stalemate()) {
-    return Promise.resolve({ cp: 0, mate: null, label: "0.0", raw: "0" });
+    const res = {
+      cp: 0,
+      mate: null,
+      label: "0.0",
+      raw: "0",
+      bestMoveUci: null,
+      second: null
+    };
+    positionAnalysisCache.set(fen, res);
+    return Promise.resolve(res);
   }
 
   return new Promise((resolve) => {
     if (!stockfishWorker) {
-      resolve({ cp: 0, mate: null, label: "0.0", raw: "0" });
+      resolve({ cp: 0, mate: null, label: "0.0", raw: "0", bestMoveUci: null, second: null });
       return;
     }
 
     const turn = fen.split(" ")[1];
-    let latestScore = { cp: 0, mate: null };
+    const lines = { 1: null, 2: null };
 
     const handleMessage = (e) => {
       const line = typeof e.data === "string" ? e.data : "";
 
-      if (line.includes("score cp ")) {
-        const match = line.match(/score cp (-?\d+)/);
-        if (match) {
-          let val = parseInt(match[1], 10);
-          if (turn === "b") val = -val;
-          latestScore = { cp: val, mate: null };
-        }
-      } else if (line.includes("score mate ")) {
-        const match = line.match(/score mate (-?\d+)/);
-        if (match) {
-          let val = parseInt(match[1], 10);
-          if (turn === "b") val = -val;
-          latestScore = { cp: val > 0 ? 10000 : -10000, mate: val };
+      if (line.startsWith("info ") && line.includes(" score ")) {
+        const isBound = line.includes("upperbound") || line.includes("lowerbound");
+        const mpvMatch = line.match(/multipv (\d+)/);
+        const mpv = mpvMatch ? parseInt(mpvMatch[1], 10) : 1;
+
+        if ((mpv === 1 || mpv === 2) && (!isBound || !lines[mpv])) {
+          let score = null;
+          if (line.includes("score cp ")) {
+            const m = line.match(/score cp (-?\d+)/);
+            if (m) {
+              let val = parseInt(m[1], 10);
+              if (turn === "b") val = -val;
+              score = { cp: val, mate: null };
+            }
+          } else if (line.includes("score mate ")) {
+            const m = line.match(/score mate (-?\d+)/);
+            if (m) {
+              let val = parseInt(m[1], 10);
+              if (turn === "b") val = -val;
+              score = { cp: val > 0 ? 10000 : -10000, mate: val };
+            }
+          }
+
+          if (score) {
+            const pvMatch = line.match(/ pv ([a-h][1-8][a-h][1-8][qrbn]?)/);
+            lines[mpv] = {
+              cp: score.cp,
+              mate: score.mate,
+              bestMoveUci: pvMatch ? pvMatch[1] : (lines[mpv]?.bestMoveUci || null)
+            };
+          }
         }
       }
 
       if (line.startsWith("bestmove")) {
         stockfishWorker.removeEventListener("message", handleMessage);
+        const bmMatch = line.match(/^bestmove ([a-h][1-8][a-h][1-8][qrbn]?)/);
+        const primary = lines[1] || { cp: 0, mate: null, bestMoveUci: null };
+        const bestMoveUci = primary.bestMoveUci || (bmMatch ? bmMatch[1] : null);
+        const formatted = formatEvalDisplay(primary.cp, primary.mate);
 
-        let label = "0.0";
-        let raw = String(latestScore.cp);
+        const result = {
+          cp: primary.cp,
+          mate: primary.mate,
+          label: formatted.label,
+          raw: formatted.raw,
+          bestMoveUci,
+          second: lines[2] ? { cp: lines[2].cp, mate: lines[2].mate } : null
+        };
 
-        if (latestScore.mate !== null) {
-          label = latestScore.mate > 0 ? `M${latestScore.mate}` : `-M${Math.abs(latestScore.mate)}`;
-          raw = label;
-        } else {
-          const pawns = latestScore.cp / 100;
-          label = pawns > 0 ? `+${pawns.toFixed(1)}` : pawns.toFixed(1);
-        }
-
-        resolve({ ...latestScore, label, raw });
+        positionAnalysisCache.set(fen, result);
+        resolve(result);
       }
     };
 
@@ -479,7 +785,7 @@ function updateEvalBar(evalObj) {
   if (!evalObj) return;
 
   let pct = 50;
-  if (evalObj.mate !== null) {
+  if (evalObj.mate !== null && evalObj.mate !== undefined) {
     pct = evalObj.mate > 0 ? 100 : 0;
   } else {
     const sig = 1 / (1 + Math.exp(-evalObj.cp / 400));
@@ -489,19 +795,16 @@ function updateEvalBar(evalObj) {
   evalWhiteEl.style.width = `${pct}%`;
   evalLabelEl.textContent = evalObj.label;
 
-  const whiteAdv = evalObj.mate !== null ? evalObj.mate > 0 : evalObj.cp >= 0;
+  const whiteAdv = evalObj.mate !== null && evalObj.mate !== undefined
+    ? evalObj.mate > 0
+    : evalObj.cp >= 0;
   evalLabelEl.classList.toggle("is-white-adv", whiteAdv);
   evalLabelEl.classList.toggle("is-black-adv", !whiteAdv);
 }
 
-function classifyMoveQuality(lossCp) {
-  if (lossCp <= 20) return "migliore";
-  if (lossCp <= 80) return "buona";
-  if (lossCp <= 180) return "media";
-  return "sbagliata";
-}
-
-// Utility & UI
+// ==========================================
+// UTILITY & UI
+// ==========================================
 function isGameEnded() {
   return Boolean(manualEnd) || game.game_over();
 }
@@ -526,6 +829,14 @@ function formatTime(ms) {
 
 function formatDateISO(ts) {
   return new Date(ts).toISOString().slice(0, 10);
+}
+
+function csvCell(val) {
+  const str = val === null || val === undefined ? "" : String(val);
+  if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 function startTimerLoop() {
@@ -677,6 +988,7 @@ function renderBoard() {
     });
   });
 
+  renderCapturedPieces();
   updateStatus();
   updateActionButtons();
 }
@@ -703,11 +1015,7 @@ function isLegalPromotionMove(fromSq, toSq) {
 }
 
 function openPromotionPicker(fromSq, toSq, color) {
-  if (!promotionOverlayEl || !promotionChoicesEl) {
-    console.error("[CHESS.none] Manca #promotionOverlay o #promotionChoices in index.html");
-    alert("Aggiorna anche index.html: manca il contenitore del selettore di promozione.");
-    return;
-  }
+  if (!promotionOverlayEl || !promotionChoicesEl) return;
 
   pendingPromotion = { from: fromSq, to: toSq, color, gameId: currentGameId };
   renderBoard();
@@ -773,7 +1081,9 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Firebase sync & transazioni
+// ==========================================
+// FIREBASE SYNC & ARCHIVIAZIONE
+// ==========================================
 async function saveStateToFirebase() {
   await setDoc(liveGameRef, {
     gameId: currentGameId,
@@ -868,7 +1178,9 @@ async function archiveFinishedGame() {
   await saveStateToFirebase();
 }
 
-// Esecuzione mosse (nessun fallback automatico a Regina)
+// ==========================================
+// ESECUZIONE MOSSE & ANALISI MULTIPV
+// ==========================================
 async function executeMove(fromSq, toSq, promotionPiece = null) {
   if (isGameEnded() || game.turn() !== myColor) return false;
 
@@ -885,8 +1197,7 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
     return false;
   }
 
-  const legalMovesBefore = game.moves().length;
-
+  const fenBefore = game.fen();
   const moveOptions = { from: fromSq, to: toSq };
   if (isPromo) {
     moveOptions.promotion = promotionPiece;
@@ -895,6 +1206,8 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
   const move = game.move(moveOptions);
   if (!move) return false;
 
+  const fenAfter = game.fen();
+  const playedUci = move.from + move.to + (move.promotion || "");
   const moveIndex = recordedMoves.length;
   let moveDurationSec = 0;
 
@@ -902,7 +1215,6 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
     gameStartTime = now;
   }
 
-  // Blocca il timer del giocatore che ha appena mosso e scala il tempo usato
   if (moveIndex > 0 && turnStartedAt) {
     const elapsedMs = Math.max(0, now - turnStartedAt);
     moveDurationSec = elapsedMs / 1000;
@@ -911,13 +1223,12 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
     moveDurationSec = Math.max(0, (now - lastMoveTimestamp) / 1000);
   }
 
-  // Avvia il timer dell'avversario (o fermalo se la partita è finita)
   turnStartedAt = game.game_over() ? null : now;
   lastMoveTimestamp = now;
   lastMoveTimeEl.textContent = `${moveDurationSec.toFixed(1)}s`;
 
   const moveColorLabel = move.color === "w" ? "bianco" : "nero";
-  const newFen = game.fen();
+  const moverIsWhite = move.color === "w";
   const piecesLeft = countRemainingPieces();
   const capturedGameId = currentGameId;
   const prevCp = moveIndex > 0 ? (recordedMoves[moveIndex - 1].eval_cp_num || 0) : 0;
@@ -930,7 +1241,7 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
     moverColor: moveColorLabel,
     durationSec: moveDurationSec,
     piecesLeft,
-    legalMovesBefore
+    wpLoss: 0
   });
 
   recordedMoves.push({
@@ -940,22 +1251,19 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
     from: move.from,
     to: move.to,
     san: move.san,
-    fen: newFen,
     durationSec: Number(moveDurationSec.toFixed(2)),
     clockRemainingSec,
     piecesLeft,
-    legalMovesBefore,
     timestamp: now,
     eval_stockfish_cp: "",
     eval_cp_num: prevCp,
     loss_cp: 0,
+    wp_loss: 0,
     qualita_mossa: "",
     norm: {
       balance: initialNorm.balance,
       density: initialNorm.density,
       pace: initialNorm.pace,
-      volatility: initialNorm.volatility,
-      mobility: initialNorm.mobility,
       accuracy: initialNorm.accuracy
     }
   });
@@ -975,36 +1283,66 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
 
   await saveStateToFirebase();
 
+  const moveSnapshot = {
+    color: move.color,
+    from: move.from,
+    to: move.to,
+    captured: move.captured || null,
+    promotion: move.promotion || null
+  };
+
   evalQueue = evalQueue.then(async () => {
     if (capturedGameId !== currentGameId) return;
 
-    const evalObj = await evaluatePosition(newFen, 11);
+    // 1. Valuta posizione PRIMA della mossa (usa cache se già analizzata al turno precedente)
+    const preAnalysis = await evaluatePositionMultiPV(fenBefore, 10);
     if (capturedGameId !== currentGameId) return;
 
-    updateEvalBar(evalObj);
+    // 2. Valuta posizione DOPO la mossa (e la salva in cache per il turno successivo)
+    const afterAnalysis = await evaluatePositionMultiPV(fenAfter, 11);
+    if (capturedGameId !== currentGameId) return;
 
-    const prevMoveCp = moveIndex > 0 ? (recordedMoves[moveIndex - 1]?.eval_cp_num || 0) : 0;
+    updateEvalBar(afterAnalysis);
+
+    const isExactBest = Boolean(preAnalysis.bestMoveUci && playedUci === preAnalysis.bestMoveUci);
+    const wpBest = evalToMoverWinProb(preAnalysis, moverIsWhite);
+    const wpAfter = evalToMoverWinProb(afterAnalysis, moverIsWhite);
+    const wpLoss = isExactBest ? 0 : Math.max(0, wpBest - wpAfter);
+
+    const prevWpLoss = moveIndex > 0 ? Number(recordedMoves[moveIndex - 1]?.wp_loss || 0) : 0;
+    const isSacrifice = isMaterialSacrifice(fenBefore, moveSnapshot, fenAfter);
+
+    const quality = classifyMoveQuality({
+      moveIndex,
+      moverIsWhite,
+      playedUci,
+      preAnalysis,
+      afterAnalysis,
+      wpLoss,
+      prevWpLoss,
+      isSacrifice
+    });
+
     const finalNorm = computeNormalizedMetrics({
-      evalCp: evalObj.cp,
-      prevEvalCp: prevMoveCp,
-      mate: evalObj.mate,
+      evalCp: afterAnalysis.cp,
+      prevEvalCp: preAnalysis.cp,
+      mate: afterAnalysis.mate,
       moverColor: moveColorLabel,
       durationSec: moveDurationSec,
       piecesLeft,
-      legalMovesBefore
+      wpLoss
     });
 
     const patch = {
-      eval_stockfish_cp: evalObj.raw,
-      eval_cp_num: evalObj.cp,
-      loss_cp: finalNorm.lossCp,
-      qualita_mossa: classifyMoveQuality(finalNorm.lossCp),
+      eval_stockfish_cp: afterAnalysis.raw,
+      eval_cp_num: afterAnalysis.cp,
+      loss_cp: isExactBest ? 0 : finalNorm.lossCp,
+      wp_loss: finalNorm.wpLoss,
+      qualita_mossa: quality,
       norm: {
         balance: finalNorm.balance,
         density: finalNorm.density,
         pace: finalNorm.pace,
-        volatility: finalNorm.volatility,
-        mobility: finalNorm.mobility,
         accuracy: finalNorm.accuracy
       }
     };
@@ -1026,7 +1364,9 @@ async function executeMove(fromSq, toSq, promotionPiece = null) {
   return true;
 }
 
-// Drag & Drop + Click (Pointer Events)
+// ==========================================
+// DRAG & DROP + CLICK (POINTER EVENTS)
+// ==========================================
 function clearDragOverHighlight() {
   boardEl.querySelectorAll(".square.drag-over").forEach((el) => {
     el.classList.remove("drag-over");
@@ -1146,7 +1486,9 @@ window.addEventListener("pointercancel", () => {
   renderBoard();
 });
 
-// Status & Log
+// ==========================================
+// STATUS & LOG MOSSE
+// ==========================================
 function updateStatus() {
   if (manualEnd) {
     if (manualEnd.motivo_fine === "tempo_scaduto_materiale_insufficiente") {
@@ -1182,15 +1524,24 @@ function updateStatus() {
 function renderMoves() {
   moveListEl.innerHTML = recordedMoves
     .map((m) => {
-      const evalTxt = m.eval_stockfish_cp !== "" ? ` | ${m.eval_stockfish_cp}` : "";
-      const qualTxt = m.qualita_mossa ? ` (${m.qualita_mossa})` : "";
-      return `<div>#${m.n} [${m.player || "?"}] ${m.san} — ${m.durationSec}s${evalTxt}${qualTxt}</div>`;
+      const evalTxt = m.eval_stockfish_cp !== "" && m.eval_stockfish_cp !== undefined
+        ? ` | ${m.eval_stockfish_cp}`
+        : "";
+      const qLabel = normalizeQualityLabel(m.qualita_mossa);
+      const qMeta = QUALITY_META[qLabel];
+      const badgeHtml = qMeta && qMeta.symbol
+        ? `<span class="move-badge ${qMeta.css}" title="${qLabel}">${qMeta.symbol}</span>`
+        : "";
+      const qualTxt = qLabel ? ` (${qLabel})` : "";
+      return `<div>#${m.n} [${m.player || "?"}] ${m.san}${badgeHtml} — ${m.durationSec}s${evalTxt}${qualTxt}</div>`;
     })
     .join("");
   moveListEl.scrollTop = moveListEl.scrollHeight;
 }
 
-// Controlli partita & Export
+// ==========================================
+// CONTROLLI PARTITA
+// ==========================================
 btnResign.addEventListener("click", async () => {
   if (recordedMoves.length === 0 || isGameEnded()) return;
   const ok = confirm("Vuoi abbandonare la partita? Verrà assegnata la vittoria all'avversario e salvata nel database.");
@@ -1234,6 +1585,7 @@ btnReset.addEventListener("click", async () => {
   closePromotionPicker();
   game.reset();
   stopTimerLoop();
+  positionAnalysisCache.clear();
   currentGameId = generateGameId();
   timeoutHandlingGameId = null;
   gameStartTime = null;
@@ -1255,6 +1607,9 @@ btnReset.addEventListener("click", async () => {
   await saveStateToFirebase();
 });
 
+// ==========================================
+// EXPORT CSV, JSON & LEGENDA
+// ==========================================
 function downloadTextFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -1267,6 +1622,117 @@ function downloadTextFile(filename, content, mimeType) {
   URL.revokeObjectURL(url);
 }
 
+function buildLegendText() {
+  return [
+    "CHESS.none — LEGENDA DEL DATASET",
+    "================================================================",
+    "",
+    "L'esportazione CSV genera due file collegati tra loro dalla",
+    "colonna 'ID Partita' (01, 02, 03...):",
+    "  1. partite_riepilogo_YYYY-MM-DD.csv  (una riga per partita)",
+    "  2. mosse_dettaglio_YYYY-MM-DD.csv    (una riga per ogni mossa)",
+    "",
+    "----------------------------------------------------------------",
+    "1. FILE RIEPILOGO PARTITE (partite_riepilogo)",
+    "----------------------------------------------------------------",
+    "- Data                        : Data di inizio partita (AAAA-MM-GG).",
+    "- ID Partita                  : Codice progressivo che collega i due CSV.",
+    "- Giocatore Bianco / Nero     : Nome del giocatore di ciascun colore.",
+    "- Vincitore                   : 'bianco', 'nero' oppure 'patta'.",
+    "- Motivo Fine                 : Causa della conclusione (vedi sezione 5).",
+    "- Mosse Totali                : Numero totale di semimosse (ply) giocate.",
+    "- Durata Partita (sec)        : Secondi trascorsi dalla prima all'ultima mossa.",
+    "- Tempo Medio Mossa (sec)     : Media dei secondi per mossa.",
+    "- Tempo Rimasto Bianco/Nero   : Secondi residui sull'orologio (su 600s iniziali).",
+    "- Pezzi Finali                : Pezzi rimasti sulla scacchiera (da 2 a 32).",
+    "- Conteggi Qualita (Bianco/Nero): Numero di mosse per ciascuna delle 8 fasce",
+    "                                (Geniali, Grandi Mosse, Migliori, Buone,",
+    "                                 Mancate, Imprecisioni, Errori, Errori Gravi).",
+    "- Equilibrio Medio (0-1)      : Media di 'Equilibrio' lungo tutta la partita.",
+    "- Ritmo Medio (0-1)           : Media del 'Ritmo' di riflessione della partita.",
+    "- Precisione Media Bianco (0-1): Precisione media delle sole mosse del Bianco.",
+    "- Precisione Media Nero (0-1) : Precisione media delle sole mosse del Nero.",
+    "- Densita Finale (0-1)        : Quanto era piena la scacchiera a fine partita.",
+    "- Lunghezza Partita (0-1)     : Mosse Totali / 100 (satura a 1.0 da 100 ply).",
+    "",
+    "----------------------------------------------------------------",
+    "2. FILE DETTAGLIO MOSSE (mosse_dettaglio)",
+    "----------------------------------------------------------------",
+    "- Data / ID Partita           : Riferimento alla partita.",
+    "- N. Mossa                    : Numero progressivo della semimossa (1, 2, 3...).",
+    "- Giocatore / Colore          : Chi ha eseguito la mossa.",
+    "- Mossa                       : Notazione scacchistica standard (SAN, es. Nf3).",
+    "- Tempo Mossa (sec)           : Secondi impiegati per pensare quella mossa.",
+    "- Tempo Rimasto (sec)         : Secondi rimasti sull'orologio dopo la mossa.",
+    "- Valutazione Stockfish       : Punteggio in centipedoni dal punto di vista del",
+    "                                Bianco (+100 = +1 pedone Bianco, -200 = +2 Nero,",
+    "                                M3 / -M2 = matto forzato in N mosse).",
+    "- Perdita (cp)                : Centipedoni persi rispetto alla scelta migliore.",
+    "- Qualita Mossa               : Fascia qualitativa a 8 livelli (vedi sezione 4).",
+    "- Pezzi Rimasti               : Numero di pezzi sul tavolo dopo la mossa (2-32).",
+    "- Equilibrio / Densita / Ritmo / Precisione (0-1): Metriche normalizzate.",
+    "",
+    "----------------------------------------------------------------",
+    "3. LE 4 METRICHE NORMALIZZATE (VALORI DA 0.0000 A 1.0000)",
+    "----------------------------------------------------------------",
+    "- Equilibrio (BAL)",
+    "  Formula : 1 / (1 + exp(-eval_cp / 400))",
+    "  Lettura : 0.0 = dominio assoluto Nero | 0.5 = parita | 1.0 = dominio Bianco.",
+    "",
+    "- Densita (DEN)",
+    "  Formula : (pezzi_rimasti - 2) / 30",
+    "  Lettura : 1.0 = tutti i 32 pezzi presenti | 0.0 = solo i 2 Re sul tavolo.",
+    "",
+    "- Ritmo (PAC)",
+    "  Formula : ln(1 + tempo_mossa_sec) / ln(1 + 60)",
+    "  Lettura : Scala logaritmica. 0.0 = mossa istantanea | ~0.44 = ~5s |",
+    "            ~0.75 = ~20s | 1.0 = 60 secondi o piu.",
+    "",
+    "- Precisione (ACC)",
+    "  Formula : exp(-4.35 * calo_probabilita_vittoria)",
+    "  Lettura : Calcolata sulla singola mossa nel dettaglio e mediata per singolo",
+    "            giocatore nel riepilogo. 1.0 = mossa perfetta | scende in base a",
+    "            quanto la mossa riduce la probabilita reale di vittoria.",
+    "",
+    "----------------------------------------------------------------",
+    "4. SCALA QUALITA MOSSE (8 LIVELLI — ANALISI STOCKFISH MULTIPV 2)",
+    "----------------------------------------------------------------",
+    "- Geniale (!!)      : Mossa migliore (o quasi) che sacrifica almeno 2 punti",
+    "                      di materiale netto mantenendo o migliorando la posizione",
+    "                      in una fase ancora combattuta.",
+    "- Grande mossa (!)  : Unica mossa davvero buona nella posizione (stacco >= 14%",
+    "                      di probabilita di vittoria rispetto alla seconda scelta).",
+    "- Migliore (★)      : Prima scelta del motore o calo <= 2%.",
+    "- Buona             : Calo contenuto (tra 2% e 5%).",
+    "- Mossa mancata (×) : Occasione decisiva sprecata (matto forzato mancato o",
+    "                      tattica vincente/punizione non vista, tornando in parita).",
+    "- Imprecisione (?!) : Calo moderato (tra 5% e 10%).",
+    "- Errore (?)        : Sbaglio evidente (tra 10% e 20%).",
+    "- Errore grave (??) : Svista decisiva (calo oltre il 20%).",
+    "",
+    "----------------------------------------------------------------",
+    "5. CODICI 'MOTIVO FINE'",
+    "----------------------------------------------------------------",
+    "- scacco_matto                         : Vittoria per scacco matto.",
+    "- abbandono                            : Un giocatore ha abbandonato.",
+    "- tempo_scaduto                        : Orologio a 00:00.0 con avversario",
+    "                                         dotato di materiale per dare matto.",
+    "- tempo_scaduto_materiale_insufficiente: Orologio a 00:00.0, ma l'avversario",
+    "                                         non ha pezzi sufficienti -> patta.",
+    "- patta_accordata                      : Patta decisa manualmente.",
+    "- stallo / ripetizione / materiale_insufficiente : Patta automatica da regole.",
+    ""
+  ].join("\n");
+}
+
+btnExportLegend.addEventListener("click", () => {
+  downloadTextFile(
+    "CHESS_none_legenda_dati.txt",
+    "\uFEFF" + buildLegendText(),
+    "text/plain;charset=utf-8;"
+  );
+});
+
 btnExportCsv.addEventListener("click", async () => {
   const q = query(finishedGamesCol, orderBy("finishedAt", "asc"));
   const snap = await getDocs(q);
@@ -1277,22 +1743,60 @@ btnExportCsv.addEventListener("click", async () => {
   }
 
   const summaryHeader = [
-    "data", "id_partita", "giocatore_bianco", "giocatore_nero", "esito", "motivo_fine",
-    "numero_mosse_totali", "tempo_totale_secondi", "tempo_medio_mossa_sec",
-    "tempo_residuo_bianco_sec", "tempo_residuo_nero_sec", "pezzi_finali",
-    "mosse_migliori_b", "buone_b", "medie_b", "sbagliate_b",
-    "mosse_migliori_n", "buone_n", "medie_n", "sbagliate_n",
-    "norm_avg_balance", "norm_avg_pace", "norm_avg_volatility",
-    "norm_avg_mobility", "norm_avg_accuracy", "norm_final_density", "norm_game_length"
-  ].join(",");
+    "Data",
+    "ID Partita",
+    "Giocatore Bianco",
+    "Giocatore Nero",
+    "Vincitore",
+    "Motivo Fine",
+    "Mosse Totali",
+    "Durata Partita (sec)",
+    "Tempo Medio Mossa (sec)",
+    "Tempo Rimasto Bianco (sec)",
+    "Tempo Rimasto Nero (sec)",
+    "Pezzi Finali",
+    "Geniali (Bianco)",
+    "Grandi Mosse (Bianco)",
+    "Migliori (Bianco)",
+    "Buone (Bianco)",
+    "Mancate (Bianco)",
+    "Imprecisioni (Bianco)",
+    "Errori (Bianco)",
+    "Errori Gravi (Bianco)",
+    "Geniali (Nero)",
+    "Grandi Mosse (Nero)",
+    "Migliori (Nero)",
+    "Buone (Nero)",
+    "Mancate (Nero)",
+    "Imprecisioni (Nero)",
+    "Errori (Nero)",
+    "Errori Gravi (Nero)",
+    "Equilibrio Medio (0-1)",
+    "Ritmo Medio (0-1)",
+    "Precisione Media Bianco (0-1)",
+    "Precisione Media Nero (0-1)",
+    "Densità Finale (0-1)",
+    "Lunghezza Partita (0-1)"
+  ].map(csvCell).join(",");
 
   const movesHeader = [
-    "data", "id_partita", "n_mossa", "giocatore", "colore", "notazione",
-    "tempo_mossa_sec", "tempo_residuo_sec", "eval_stockfish_cp", "loss_cp", "qualita_mossa",
-    "pezzi_rimasti", "scelte_legali",
-    "norm_balance", "norm_density", "norm_pace", "norm_volatility", "norm_mobility", "norm_accuracy",
-    "fen"
-  ].join(",");
+    "Data",
+    "ID Partita",
+    "N. Mossa",
+    "Giocatore",
+    "Colore",
+    "Mossa",
+    "Tempo Mossa (sec)",
+    "Tempo Rimasto (sec)",
+    "Valutazione Stockfish",
+    "Perdita (cp)",
+    "Qualità Mossa",
+    "Pezzi Rimasti",
+    "Equilibrio (0-1)",
+    "Densità (0-1)",
+    "Ritmo (0-1)",
+    "Precisione (0-1)"
+  ].map(csvCell).join(",");
 
   const summaryRows = [];
   const movesRows = [];
@@ -1304,44 +1808,78 @@ btnExportCsv.addEventListener("click", async () => {
     index++;
 
     const moves = g.moves || [];
-    const sn = g.summary_norm || computeGameSummaryNorm(moves, g.pezzi_finali ?? 32);
+    const computedSummary = computeGameSummaryNorm(moves, g.pezzi_finali ?? 32);
+    const sn = {
+      ...computedSummary,
+      ...(g.summary_norm || {}),
+      avg_accuracy_white: g.summary_norm?.avg_accuracy_white ?? computedSummary.avg_accuracy_white,
+      avg_accuracy_black: g.summary_norm?.avg_accuracy_black ?? computedSummary.avg_accuracy_black
+    };
+
     const countQuality = (color, label) =>
-      moves.filter((m) => m.color === color && m.qualita_mossa === label).length;
+      moves.filter((m) => m.color === color && normalizeQualityLabel(m.qualita_mossa) === label).length;
 
     summaryRows.push([
-      g.data || "", gameId, g.giocatore_bianco || "", g.giocatore_nero || "",
-      g.esito || "", g.motivo_fine || "", g.numero_mosse_totali ?? moves.length,
-      g.tempo_totale_secondi ?? "", g.tempo_medio_mossa_sec ?? "",
-      g.tempo_residuo_bianco_sec ?? "", g.tempo_residuo_nero_sec ?? "", g.pezzi_finali ?? "",
-      countQuality("bianco", "migliore"), countQuality("bianco", "buona"),
-      countQuality("bianco", "media"), countQuality("bianco", "sbagliata"),
-      countQuality("nero", "migliore"), countQuality("nero", "buona"),
-      countQuality("nero", "media"), countQuality("nero", "sbagliata"),
-      sn.avg_balance, sn.avg_pace, sn.avg_volatility,
-      sn.avg_mobility, sn.avg_accuracy, sn.final_density, sn.game_length
-    ].join(","));
+      g.data || "",
+      gameId,
+      g.giocatore_bianco || "",
+      g.giocatore_nero || "",
+      g.esito || "",
+      g.motivo_fine || "",
+      g.numero_mosse_totali ?? moves.length,
+      g.tempo_totale_secondi ?? "",
+      g.tempo_medio_mossa_sec ?? "",
+      g.tempo_residuo_bianco_sec ?? "",
+      g.tempo_residuo_nero_sec ?? "",
+      g.pezzi_finali ?? "",
+      ...QUALITY_LEVELS.map((lvl) => countQuality("bianco", lvl)),
+      ...QUALITY_LEVELS.map((lvl) => countQuality("nero", lvl)),
+      sn.avg_balance,
+      sn.avg_pace,
+      sn.avg_accuracy_white,
+      sn.avg_accuracy_black,
+      sn.final_density,
+      sn.game_length
+    ].map(csvCell).join(","));
 
     moves.forEach((m) => {
       const dateStr = m.timestamp ? formatDateISO(m.timestamp) : (g.data || "");
-      const fenSafe = `"${(m.fen || "").replace(/"/g, '""')}"`;
       const n = m.norm || {};
+      const qLabel = normalizeQualityLabel(m.qualita_mossa);
 
       movesRows.push([
-        dateStr, gameId, m.n, m.player || "", m.color, m.san,
-        m.durationSec, m.clockRemainingSec ?? "", m.eval_stockfish_cp ?? "",
-        m.loss_cp ?? "", m.qualita_mossa ?? "",
-        m.piecesLeft ?? "", m.legalMovesBefore ?? "",
-        n.balance ?? "", n.density ?? "", n.pace ?? "",
-        n.volatility ?? "", n.mobility ?? "", n.accuracy ?? "",
-        fenSafe
-      ].join(","));
+        dateStr,
+        gameId,
+        m.n,
+        m.player || "",
+        m.color,
+        m.san,
+        m.durationSec,
+        m.clockRemainingSec ?? "",
+        m.eval_stockfish_cp ?? "",
+        m.loss_cp ?? "",
+        qLabel,
+        m.piecesLeft ?? "",
+        n.balance ?? "",
+        n.density ?? "",
+        n.pace ?? "",
+        n.accuracy ?? ""
+      ].map(csvCell).join(","));
     });
   });
 
   const today = formatDateISO(Date.now());
-  downloadTextFile(`partite_riepilogo_${today}.csv`, [summaryHeader, ...summaryRows].join("\n"), "text/csv;charset=utf-8;");
+  downloadTextFile(
+    `partite_riepilogo_${today}.csv`,
+    "\uFEFF" + [summaryHeader, ...summaryRows].join("\n"),
+    "text/csv;charset=utf-8;"
+  );
   setTimeout(() => {
-    downloadTextFile(`mosse_dettaglio_${today}.csv`, [movesHeader, ...movesRows].join("\n"), "text/csv;charset=utf-8;");
+    downloadTextFile(
+      `mosse_dettaglio_${today}.csv`,
+      "\uFEFF" + [movesHeader, ...movesRows].join("\n"),
+      "text/csv;charset=utf-8;"
+    );
   }, 300);
 });
 
@@ -1360,40 +1898,56 @@ btnExportJson.addEventListener("click", async () => {
   snap.forEach((docSnap) => {
     const g = docSnap.data();
     const moves = g.moves || [];
+    const computedSummary = computeGameSummaryNorm(moves, g.pezzi_finali ?? 32);
+    const sn = {
+      avg_balance: g.summary_norm?.avg_balance ?? computedSummary.avg_balance,
+      avg_pace: g.summary_norm?.avg_pace ?? computedSummary.avg_pace,
+      avg_accuracy_white: g.summary_norm?.avg_accuracy_white ?? computedSummary.avg_accuracy_white,
+      avg_accuracy_black: g.summary_norm?.avg_accuracy_black ?? computedSummary.avg_accuracy_black,
+      final_density: g.summary_norm?.final_density ?? computedSummary.final_density,
+      game_length: g.summary_norm?.game_length ?? computedSummary.game_length
+    };
+
     games.push({
       id: String(index++).padStart(2, "0"),
       gameId: g.gameId || docSnap.id,
       data: g.data || "",
       giocatore_bianco: g.giocatore_bianco || "",
       giocatore_nero: g.giocatore_nero || "",
-      esito: g.esito || "",
+      vincitore: g.esito || "",
       motivo_fine: g.motivo_fine || "",
       summary_raw: {
-        numero_mosse_totali: g.numero_mosse_totali ?? moves.length,
-        tempo_totale_secondi: g.tempo_totale_secondi ?? 0,
+        mosse_totali: g.numero_mosse_totali ?? moves.length,
+        durata_partita_sec: g.tempo_totale_secondi ?? 0,
         tempo_medio_mossa_sec: g.tempo_medio_mossa_sec ?? 0,
-        tempo_residuo_bianco_sec: g.tempo_residuo_bianco_sec ?? null,
-        tempo_residuo_nero_sec: g.tempo_residuo_nero_sec ?? null,
+        tempo_rimasto_bianco_sec: g.tempo_residuo_bianco_sec ?? null,
+        tempo_rimasto_nero_sec: g.tempo_residuo_nero_sec ?? null,
         pezzi_finali: g.pezzi_finali ?? 0
       },
-      summary_norm: g.summary_norm || computeGameSummaryNorm(moves, g.pezzi_finali ?? 32),
+      summary_norm: sn,
       moves: moves.map((m) => ({
         n: m.n,
-        player: m.player || "",
-        color: m.color,
-        san: m.san,
+        giocatore: m.player || "",
+        colore: m.color,
+        mossa: m.san,
         raw: {
-          durationSec: m.durationSec,
-          clockRemainingSec: m.clockRemainingSec ?? null,
+          tempo_mossa_sec: m.durationSec,
+          tempo_rimasto_sec: m.clockRemainingSec ?? null,
           eval_cp: m.eval_cp_num ?? 0,
           eval_label: m.eval_stockfish_cp ?? "",
-          loss_cp: m.loss_cp ?? 0,
-          qualita_mossa: m.qualita_mossa ?? "",
-          piecesLeft: m.piecesLeft ?? 32,
-          legalMovesBefore: m.legalMovesBefore ?? 20,
+          perdita_cp: m.loss_cp ?? 0,
+          qualita_mossa: normalizeQualityLabel(m.qualita_mossa),
+          pezzi_rimasti: m.piecesLeft ?? 32,
           timestamp: m.timestamp ?? null
         },
-        norm: m.norm || null
+        norm: m.norm
+          ? {
+              balance: m.norm.balance ?? null,
+              density: m.norm.density ?? null,
+              pace: m.norm.pace ?? null,
+              accuracy: m.norm.accuracy ?? null
+            }
+          : null
       }))
     });
   });
@@ -1402,13 +1956,12 @@ btnExportJson.addEventListener("click", async () => {
     exportedAt: new Date().toISOString(),
     timeControlSec: INITIAL_CLOCK_MS / 1000,
     range: "0..1",
+    quality_levels: QUALITY_LEVELS,
     axes_reference: {
-      balance: "Sigmoid su eval Stockfish (0 Nero, 0.5 Pari, 1 Bianco)",
-      density: "(piecesLeft - 2) / 30",
-      pace: "log1p(durationSec) / log1p(60)",
-      volatility: "|currEval - prevEval| / 400",
-      mobility: "legalMovesBefore / 45",
-      accuracy: "exp(-lossCp / 150)"
+      balance: "1 / (1 + exp(-evalCp / 400)) — 0 Nero, 0.5 Pari, 1 Bianco",
+      density: "(pezziRimasti - 2) / 30",
+      pace: "log1p(tempoMossaSec) / log1p(60)",
+      accuracy: "exp(-4.35 * caloProbabilitaVittoria) — per singola mossa (e mediata per giocatore nel riepilogo)"
     },
     totalGames: games.length,
     games
@@ -1418,7 +1971,9 @@ btnExportJson.addEventListener("click", async () => {
   downloadTextFile(`chess_none_dataset_${today}.json`, JSON.stringify(payload, null, 2), "application/json;charset=utf-8;");
 });
 
-// Listener real-time Firestore
+// ==========================================
+// LISTENER REAL-TIME FIRESTORE
+// ==========================================
 onSnapshot(
   liveGameRef,
   (snapshot) => {
@@ -1433,6 +1988,7 @@ onSnapshot(
     const data = snapshot.data();
     if (data.gameId && data.gameId !== currentGameId) {
       timeoutHandlingGameId = null;
+      positionAnalysisCache.clear();
     }
     currentGameId = data.gameId || currentGameId;
 
